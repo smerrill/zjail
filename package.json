@@ -1,0 +1,16 @@
+{
+  "name": "zjail",
+  "module": "src/index.ts",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "bun src/index.ts",
+    "dev": "bun --watch src/index.ts",
+    "build": "bun build --compile --minify --sourcemap --outfile dist/zjail src/index.ts",
+    "build:debug": "bun build --compile --outfile dist/zjail src/index.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5"
+  }
+}
