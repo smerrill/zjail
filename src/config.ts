@@ -3,13 +3,21 @@ import { join } from "node:path";
 import { ZJAIL_DIR } from "./constants";
 import type { Config } from "./types";
 
+export const ZJAIL_CONFIG_PATH = join(ZJAIL_DIR, "config");
+
+export class MissingConfigError extends Error {
+  constructor(path: string) {
+    super(`Missing zjail config at ${path}`);
+    this.name = "MissingConfigError";
+  }
+}
+
 export function loadConfig(): Config {
-  const path = join(ZJAIL_DIR, "config");
-  if (!existsSync(path)) {
-    throw new Error("~/.zjail/config not found. Create it with: zfs_parent=tank/zjail");
+  if (!existsSync(ZJAIL_CONFIG_PATH)) {
+    throw new MissingConfigError(ZJAIL_CONFIG_PATH);
   }
 
-  const lines = readFileSync(path, "utf-8").split("\n");
+  const lines = readFileSync(ZJAIL_CONFIG_PATH, "utf-8").split("\n");
   const cfg: Record<string, string> = {};
   for (const raw of lines) {
     const line = raw.trim();
@@ -23,7 +31,7 @@ export function loadConfig(): Config {
   }
 
   if (!cfg.zfs_parent) {
-    throw new Error("zfs_parent not set in ~/.zjail/config");
+    throw new Error(`zfs_parent is not set in ${ZJAIL_CONFIG_PATH}`);
   }
 
   return { zfsParent: cfg.zfs_parent };

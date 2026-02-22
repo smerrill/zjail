@@ -39,23 +39,68 @@ Current gap:
 
 ## Configure
 
-Create `~/.zjail/config`:
+Initialize config + dataset layout:
 
-```ini
-zfs_parent=tank/zjail
+```bash
+zjail init --zfs-parent=tank/zjail
 ```
+
+If `--zfs-parent` is omitted, `zjail init` will use the first detected zpool and default to `<pool>/zjail`.
+
+Validate environment and setup:
+
+```bash
+zjail doctor
+```
+
+## Running Without `sudo` (`zfs allow`)
+
+If you want `zjail` to run as your user account, delegate permissions only on a dedicated subtree (for example `tank/zjail`) and do not delegate on the pool root.
+
+Inspect current delegation:
+
+```bash
+sudo zfs allow tank/zjail
+```
+
+Grant broad control on `tank/zjail` and descendants (where supported):
+
+```bash
+sudo zfs allow -u "$USER" create,destroy,snapshot,clone,rollback,promote,mount,mountpoint,canmount,rename tank/zjail
+```
+
+Important Linux caveat:
+
+- OpenZFS on Linux does not support delegating `mount`, `unmount`, `mountpoint`, `canmount`, `rename`, and `share`.
+- Because of that, fully passwordless non-root control via delegation alone may not be achievable on Linux for all workflows.
+
+Safer pattern:
+
+- Use `zfs allow` for what your platform can delegate.
+- If Linux delegation limits block required operations, use a tightly scoped `sudo` wrapper for `zfs` limited to your `zfs_parent` prefix instead of broad root access.
 
 ## Build an Ubuntu base dataset
 
 ```bash
-cd mkfs
-sudo ./ubuntu-zfs.sh --zfs-parent tank/zjail --fs-name default -p vim,git,curl
+sudo ./mkfs/ubuntu-zfs.sh --zfs-parent tank/zjail --fs-name default -p vim,git,curl
 ```
 
 This creates:
 
 - dataset: `tank/zjail/fs/default`
 - snapshot: `tank/zjail/fs/default@base`
+
+## Edit a base filesystem interactively
+
+Use `fs-edit` to enter a shell directly in `zfs_parent/fs/<name>` (no host CWD mount), make persistent changes, and optionally snapshot on exit.
+
+```bash
+# edit default filesystem and prompt for snapshot when exiting shell
+zjail fs-edit --fs=default
+
+# run a one-shot command, then auto-snapshot
+zjail fs-edit --fs=default --snapshot-tag=post-upgrade -- apt update
+```
 
 ## Run from source
 

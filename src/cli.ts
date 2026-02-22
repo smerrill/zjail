@@ -1,5 +1,8 @@
 import { parseRunArgs } from "./args";
-import { loadConfig } from "./config";
+import { loadConfig, MissingConfigError, ZJAIL_CONFIG_PATH } from "./config";
+import { runDoctor } from "./doctor";
+import { FS_EDIT_USAGE, runFsEdit } from "./fs_edit";
+import { initZJail, INIT_USAGE } from "./init";
 import { runJail } from "./run";
 import {
   destroySession,
@@ -11,8 +14,9 @@ import {
 } from "./sessions";
 import type { Config } from "./types";
 import { getCliArgs } from "./util";
+import { listZpools } from "./zfs";
 
-const KNOWN_COMMANDS = new Set(["run", "session", "list", "ls", "stop", "destroy", "snapshot", "snap", "reset"]);
+const KNOWN_COMMANDS = new Set(["run", "init", "doctor", "fs-edit", "session", "list", "ls", "stop", "destroy", "snapshot", "snap", "reset"]);
 
 function usage(): string {
   return `zjail - ZFS-backed Linux jails using bubblewrap
@@ -20,6 +24,9 @@ function usage(): string {
 Usage:
   zjail [run-opts] [--] [command...]
   zjail run [run-opts] [--] [command...]
+  zjail init [--zfs-parent=<pool>/zjail] [--force]
+  zjail doctor
+  zjail fs-edit [--fs=<name>] [-- <command...>]
   zjail session <name> [--fs=<fs>] [run-opts] [-- <initial-cmd...>]
   zjail list|ls
   zjail stop <name>
@@ -41,11 +48,46 @@ Run options:
   --keep                 Keep ephemeral clone after command exits
   --clone                Reserved for git clone workflow (not implemented yet)
   --quiet                Reduce status output
+
+fs-edit options:
+  --fs=<name>            Filesystem dataset name under <zfs_parent>/fs (default: default)
+  --snapshot-tag=<tag>   Auto-create snapshot with this tag after a clean exit
+  --no-snapshot-prompt   Skip snapshot prompt on exit
 `;
 }
 
+function firstRunMessage(): string {
+  const pools = listZpools();
+  const exampleParent = pools[0] ? `${pools[0]}/zjail` : "tank/zjail";
+  const poolHint = pools.length > 0 ? `Detected pools: ${pools.join(", ")}` : "No zpools detected via `zpool list`.";
+
+  return [
+    "zjail is not configured yet.",
+    "",
+    `Missing config: ${ZJAIL_CONFIG_PATH}`,
+    poolHint,
+    "",
+    `First run setup:`,
+    `  1) Initialize config and required datasets:`,
+    `     zjail init --zfs-parent=${exampleParent}`,
+    "  2) Create a base filesystem snapshot at <zfs_parent>/fs/default@base:",
+    "     Helper script (source checkout):",
+    `       sudo ./mkfs/ubuntu-zfs.sh --zfs-parent ${exampleParent} --fs-name default`,
+    "     Or prepare a dataset manually and snapshot it as @base.",
+    "  3) Start a jail:",
+    "     zjail --fs=default -- bash -l",
+  ].join("\n");
+}
+
 function requireConfig(): Config {
-  return loadConfig();
+  try {
+    return loadConfig();
+  } catch (error) {
+    if (error instanceof MissingConfigError) {
+      throw new Error(firstRunMessage());
+    }
+    throw error;
+  }
 }
 
 async function handleRun(rawArgs: string[]): Promise<number> {
@@ -93,6 +135,10 @@ async function handleSession(args: string[]): Promise<number> {
   const initialCmd = splitIndex >= 0 ? rest.slice(splitIndex + 1) : [];
 
   return startOrAttachSession(name, fsName, zjailArgs, initialCmd, cfg);
+}
+
+async function handleFsEdit(args: string[]): Promise<number> {
+  return runFsEdit(requireConfig(), args);
 }
 
 async function handleStop(args: string[]): Promise<number> {
@@ -147,6 +193,20 @@ export async function main(): Promise<number> {
   switch (command) {
     case "run":
       return handleRun(rest);
+    case "init":
+      if (rest.includes("-h") || rest.includes("--help")) {
+        console.log(INIT_USAGE);
+        return 0;
+      }
+      return initZJail(rest);
+    case "doctor":
+      return runDoctor();
+    case "fs-edit":
+      if (rest.includes("-h") || rest.includes("--help")) {
+        console.log(FS_EDIT_USAGE);
+        return 0;
+      }
+      return handleFsEdit(rest);
     case "session":
       return handleSession(rest);
     case "list":

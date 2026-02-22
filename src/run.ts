@@ -73,13 +73,16 @@ function buildBwrapCommand(
   }
 
   const pwd = process.cwd();
-  args.push(...mountArgs(pwd, pwd, opts.pwdType, opts.showStatus));
+  if (opts.mountCwd !== false) {
+    args.push(...mountArgs(pwd, pwd, opts.pwdType, opts.showStatus));
+  }
 
   for (const mount of opts.submounts) {
     args.push(...mountArgs(mount.src, mount.dest, mount.type, opts.showStatus));
   }
 
-  args.push("--hostname", `zjail-${hostname}`, "--chdir", pwd);
+  const targetCwd = opts.mountCwd === false ? (opts.chdir ?? "/root") : pwd;
+  args.push("--hostname", `zjail-${hostname}`, "--chdir", targetCwd);
 
   const needsInfoFd = opts.network === "jailed";
   if (needsInfoFd) {

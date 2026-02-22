@@ -54,3 +54,14 @@ export function zfsSnapshot(dataset: string, tag: string): string {
   zfs("snapshot", snapshot);
   return snapshot;
 }
+
+export function listZpools(): string[] {
+  const result = spawnSync("zpool", ["list", "-H", "-o", "name"], { encoding: "utf-8" });
+  if (result.status !== 0 || !result.stdout) {
+    return [];
+  }
+  return result.stdout
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+}

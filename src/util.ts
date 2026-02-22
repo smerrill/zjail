@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { basename } from "node:path";
 
 export function nonalnum(text: string, replacement: string): string {
   return text.replace(/[^a-zA-Z0-9]/g, replacement);
@@ -28,11 +29,25 @@ export function timestamp(): string {
 }
 
 export function getCliArgs(): string[] {
-  const argv = process.argv;
-  if (argv[1] && /\.(ts|js|mjs|cjs)$/.test(argv[1])) {
-    return argv.slice(2);
+  const rawArgv = (globalThis as { Bun?: { argv?: string[] } }).Bun?.argv ?? process.argv;
+  let args = rawArgv.slice(1);
+
+  // bun src/index.ts ... -> drop script path
+  if (args[0] && /\.(ts|js|mjs|cjs)$/.test(args[0])) {
+    args = args.slice(1);
   }
-  return argv.slice(1);
+
+  // bun --compile binaries run as: bun /$bunfs/root/<entry> <args...>
+  if (args[0] && args[0].startsWith("/$bunfs/")) {
+    args = args.slice(1);
+  }
+
+  // bun --compile binaries can include executable path again as first "arg"
+  if (args[0] && rawArgv[0] && (args[0] === rawArgv[0] || basename(args[0]) === basename(rawArgv[0]))) {
+    args = args.slice(1);
+  }
+
+  return args;
 }
 
 export function getSelfCommand(): string[] {

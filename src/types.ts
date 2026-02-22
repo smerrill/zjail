@@ -31,6 +31,8 @@ export interface RunOptions {
   showStatus: boolean;
   pidFile?: string;
   keep: boolean;
+  mountCwd?: boolean;
+  chdir?: string;
 }
 
 export interface ParsedRunArgs {
