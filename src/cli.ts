@@ -1,7 +1,9 @@
+import { command, run as cliRun } from "@drizzle-team/brocli";
 import { parseRunArgs } from "./args";
 import { loadConfig, MissingConfigError, ZJAIL_CONFIG_PATH } from "./config";
 import { runDoctor } from "./doctor";
 import { FS_EDIT_USAGE, runFsEdit } from "./fs_edit";
+import { GC_USAGE, runGc } from "./gc";
 import { initZJail, INIT_USAGE } from "./init";
 import { runJail } from "./run";
 import {
@@ -16,44 +18,58 @@ import type { Config } from "./types";
 import { getCliArgs } from "./util";
 import { listZpools } from "./zfs";
 
-const KNOWN_COMMANDS = new Set(["run", "init", "doctor", "fs-edit", "session", "list", "ls", "stop", "destroy", "snapshot", "snap", "reset"]);
+const KNOWN_COMMANDS = new Set([
+  "run",
+  "init",
+  "doctor",
+  "gc",
+  "fs-edit",
+  "session",
+  "list",
+  "ls",
+  "stop",
+  "destroy",
+  "snapshot",
+  "snap",
+  "reset",
+]);
 
-function usage(): string {
-  return `zjail - ZFS-backed Linux jails using bubblewrap
+let cliArgSourceForHandlers: string[] = [];
 
-Usage:
-  zjail [run-opts] [--] [command...]
-  zjail run [run-opts] [--] [command...]
-  zjail init [--zfs-parent=<pool>/zjail] [--force]
-  zjail doctor
-  zjail fs-edit [--fs=<name>] [-- <command...>]
-  zjail session <name> [--fs=<fs>] [run-opts] [-- <initial-cmd...>]
-  zjail list|ls
-  zjail stop <name>
-  zjail destroy <name>
-  zjail snapshot|snap <name> [tag]
-  zjail reset <name>
+function subcommandArgs(): string[] {
+  return cliArgSourceForHandlers.slice(1);
+}
 
-Run options:
-  --fs=<name>            Base filesystem name (default: default)
-  --zfs-clone=<dataset>  Use existing dataset clone instead of ephemeral clone
-  --ro | --rw | --hide   Mount mode for current directory
-  --ro=<dir>             Add read-only bind mount
-  --rw=<dir>             Add read-write bind mount
-  --hide=<dir>           Hide path as tmpfs
-  --mount=src,dst[,ro|rw]
-  --no-net               Disable network
-  --jail-net             Use slirp4netns for isolated network
-  --pid-file=<path>      Write session PIDs to this file
-  --keep                 Keep ephemeral clone after command exits
-  --clone                Reserved for git clone workflow (not implemented yet)
-  --quiet                Reduce status output
+function computeArgSource(): string[] {
+  const args = getCliArgs();
+  const first = args[0];
 
-fs-edit options:
-  --fs=<name>            Filesystem dataset name under <zfs_parent>/fs (default: default)
-  --snapshot-tag=<tag>   Auto-create snapshot with this tag after a clean exit
-  --no-snapshot-prompt   Skip snapshot prompt on exit
-`;
+  if (!first) {
+    return ["run"];
+  }
+
+  if (first === "help" || first === "-h" || first === "--help" || first === "-v" || first === "--version") {
+    return args;
+  }
+
+  if (first.startsWith("-") || !KNOWN_COMMANDS.has(first)) {
+    return ["run", ...args];
+  }
+
+  return args;
+}
+
+function computeDispatchArgs(argSource: string[]): string[] {
+  const first = argSource[0];
+  if (!first) {
+    return [];
+  }
+
+  if (first === "help" || first === "-h" || first === "--help" || first === "-v" || first === "--version") {
+    return [first];
+  }
+
+  return [first];
 }
 
 function firstRunMessage(): string {
@@ -67,15 +83,15 @@ function firstRunMessage(): string {
     `Missing config: ${ZJAIL_CONFIG_PATH}`,
     poolHint,
     "",
-    `First run setup:`,
-    `  1) Initialize config and required datasets:`,
+    "First run setup:",
+    "  1) Initialize config and required datasets:",
     `     zjail init --zfs-parent=${exampleParent}`,
     "  2) Create a base filesystem snapshot at <zfs_parent>/fs/default@base:",
     "     Helper script (source checkout):",
     `       sudo ./mkfs/ubuntu-zfs.sh --zfs-parent ${exampleParent} --fs-name default`,
     "     Or prepare a dataset manually and snapshot it as @base.",
     "  3) Start a jail:",
-    "     zjail --fs=default -- bash -l",
+    "     zjail --fs=default -- bash",
   ].join("\n");
 }
 
@@ -177,52 +193,130 @@ async function handleReset(args: string[]): Promise<number> {
   return resetSession(name, requireConfig());
 }
 
+function handleGc(args: string[]): number {
+  return runGc(requireConfig(), args);
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function withExit(handler: () => Promise<number> | number): () => Promise<void> {
+  return async () => {
+    try {
+      const code = await handler();
+      process.exit(code);
+    } catch (error) {
+      console.error(`Error: ${messageOf(error)}`);
+      process.exit(1);
+    }
+  };
+}
+
+const runCmd = command({
+  name: "run",
+  desc: "Run a command in an ephemeral ZFS-backed jail",
+  handler: withExit(() => handleRun(subcommandArgs())),
+});
+
+const initCmd = command({
+  name: "init",
+  desc: "Initialize zjail config and ZFS dataset layout",
+  help: INIT_USAGE,
+  handler: withExit(() => {
+    const args = subcommandArgs();
+    if (args.includes("-h") || args.includes("--help")) {
+      console.log(INIT_USAGE);
+      return 0;
+    }
+    return initZJail(args);
+  }),
+});
+
+const doctorCmd = command({
+  name: "doctor",
+  desc: "Validate zjail environment and configuration",
+  handler: withExit(() => runDoctor()),
+});
+
+const gcCmd = command({
+  name: "gc",
+  desc: "Remove ephemeral datasets under <zfs_parent>/ephemeral",
+  help: GC_USAGE,
+  handler: withExit(() => {
+    const args = subcommandArgs();
+    if (args.includes("-h") || args.includes("--help")) {
+      console.log(GC_USAGE);
+      return 0;
+    }
+    return handleGc(args);
+  }),
+});
+
+const fsEditCmd = command({
+  name: "fs-edit",
+  desc: "Open a shell in a base fs dataset and optionally snapshot on exit",
+  help: FS_EDIT_USAGE,
+  handler: withExit(() => {
+    const args = subcommandArgs();
+    if (args.includes("-h") || args.includes("--help")) {
+      console.log(FS_EDIT_USAGE);
+      return 0;
+    }
+    return handleFsEdit(args);
+  }),
+});
+
+const sessionCmd = command({
+  name: "session",
+  desc: "Start or attach to a persistent jailed tmux session",
+  handler: withExit(() => handleSession(subcommandArgs())),
+});
+
+const listCmd = command({
+  name: "list",
+  aliases: ["ls"],
+  desc: "List all sessions (running and stopped)",
+  handler: withExit(() => handleList()),
+});
+
+const stopCmd = command({
+  name: "stop",
+  desc: "Stop a running session (dataset preserved)",
+  handler: withExit(() => handleStop(subcommandArgs())),
+});
+
+const destroyCmd = command({
+  name: "destroy",
+  desc: "Stop and destroy a session dataset",
+  handler: withExit(() => handleDestroy(subcommandArgs())),
+});
+
+const snapshotCmd = command({
+  name: "snapshot",
+  aliases: ["snap"],
+  desc: "Snapshot a session dataset",
+  handler: withExit(() => handleSnapshot(subcommandArgs())),
+});
+
+const resetCmd = command({
+  name: "reset",
+  desc: "Destroy and re-clone a session from its origin snapshot",
+  handler: withExit(() => handleReset(subcommandArgs())),
+});
+
 export async function main(): Promise<number> {
-  const args = getCliArgs();
+  cliArgSourceForHandlers = computeArgSource();
+  const dispatchArgs = computeDispatchArgs(cliArgSourceForHandlers);
 
-  if (args[0] === "-h" || args[0] === "--help" || args[0] === "help") {
-    console.log(usage());
-    return 0;
-  }
+  await cliRun(
+    [runCmd, initCmd, doctorCmd, gcCmd, fsEditCmd, sessionCmd, listCmd, stopCmd, destroyCmd, snapshotCmd, resetCmd],
+    {
+      name: "zjail",
+      description: "ZFS-backed Linux jails using bubblewrap",
+      argSource: ["zjail", "zjail", ...dispatchArgs],
+    },
+  );
 
-  const first = args[0];
-  const implicitRun = !first || first.startsWith("-") || !KNOWN_COMMANDS.has(first);
-  const command = implicitRun ? "run" : first;
-  const rest = implicitRun ? args : args.slice(1);
-
-  switch (command) {
-    case "run":
-      return handleRun(rest);
-    case "init":
-      if (rest.includes("-h") || rest.includes("--help")) {
-        console.log(INIT_USAGE);
-        return 0;
-      }
-      return initZJail(rest);
-    case "doctor":
-      return runDoctor();
-    case "fs-edit":
-      if (rest.includes("-h") || rest.includes("--help")) {
-        console.log(FS_EDIT_USAGE);
-        return 0;
-      }
-      return handleFsEdit(rest);
-    case "session":
-      return handleSession(rest);
-    case "list":
-    case "ls":
-      return handleList();
-    case "stop":
-      return handleStop(rest);
-    case "destroy":
-      return handleDestroy(rest);
-    case "snapshot":
-    case "snap":
-      return handleSnapshot(rest);
-    case "reset":
-      return handleReset(rest);
-    default:
-      console.error(usage());
-      return 1;
-  }
+  return 0;
 }

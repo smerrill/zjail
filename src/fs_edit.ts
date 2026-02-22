@@ -65,7 +65,7 @@ export function parseFsEditArgs(args: string[]): FsEditOptions {
   }
 
   if (opts.command.length === 0) {
-    opts.command = ["bash", "-l"];
+    opts.command = ["bash"];
   }
 
   if (opts.snapshotTag) {

@@ -1,10 +1,11 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 import { mountArgs } from "./mounts";
 import type { RunOptions, SessionInfo } from "./types";
 import { nonalnum, timestamp, which } from "./util";
-import { zfsClone, zfsDestroy, zfsExists, zfsMountpoint } from "./zfs";
+import { ensureDatasetMounted, zfsClone, zfsDestroy, zfsExists } from "./zfs";
 
 function createEphemeral(zfsParent: string, fsName: string): string {
   const baseSnapshot = `${zfsParent}/fs/${fsName}@base`;
@@ -22,6 +23,7 @@ function buildBwrapCommand(
   opts: RunOptions,
   fsPath: string,
   hostname: string,
+  cwdMountDest: string,
 ): { args: string[]; needsInfoFd: boolean } {
   const args: string[] = [
     "bwrap",
@@ -74,14 +76,14 @@ function buildBwrapCommand(
 
   const pwd = process.cwd();
   if (opts.mountCwd !== false) {
-    args.push(...mountArgs(pwd, pwd, opts.pwdType, opts.showStatus));
+    args.push(...mountArgs(pwd, cwdMountDest, opts.pwdType, opts.showStatus));
   }
 
   for (const mount of opts.submounts) {
     args.push(...mountArgs(mount.src, mount.dest, mount.type, opts.showStatus));
   }
 
-  const targetCwd = opts.mountCwd === false ? (opts.chdir ?? "/root") : pwd;
+  const targetCwd = opts.mountCwd === false ? (opts.chdir ?? "/root") : cwdMountDest;
   args.push("--hostname", `zjail-${hostname}`, "--chdir", targetCwd);
 
   const needsInfoFd = opts.network === "jailed";
@@ -187,25 +189,97 @@ function execWithSlirp(bwrapArgs: string[], showStatus: boolean, pidFile?: strin
   });
 }
 
+function probeTruePath(): string {
+  for (const path of ["/usr/bin/true", "/bin/true"]) {
+    if (existsSync(path)) {
+      return path;
+    }
+  }
+  return "true";
+}
+
+function checkBwrapUserns(): void {
+  const probe = spawnSync(
+    "bwrap",
+    ["--unshare-user", "--uid", "0", "--gid", "0", "--ro-bind", "/", "/", "--", probeTruePath()],
+    { encoding: "utf-8" },
+  );
+  if (probe.status === 0) {
+    return;
+  }
+
+  const stderr = (probe.stderr ?? "").trim();
+  if (/setting up uid map: Permission denied/i.test(stderr)) {
+    throw new Error(
+      [
+        "bwrap user namespace setup failed (uid map permission denied).",
+        "This is commonly caused by AppArmor restriction of unprivileged user namespaces on Ubuntu.",
+        "Fix options:",
+        "  1) Allow bwrap for unprivileged userns (AppArmor policy), or",
+        "  2) Set: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0",
+        "  3) Persist via /etc/sysctl.d if desired.",
+      ].join("\n"),
+    );
+  }
+
+  throw new Error(`bwrap user namespace probe failed${stderr ? `: ${stderr}` : ""}`);
+}
+
 export async function runJail(opts: RunOptions): Promise<number> {
   if (opts.gitClone) {
     throw new Error("--clone is not implemented in this scaffold yet");
   }
 
+  if (!which("bwrap")) {
+    throw new Error("bwrap not found. Install bubblewrap");
+  }
+  checkBwrapUserns();
+
+  if (opts.network === "jailed" && !which("slirp4netns")) {
+    throw new Error("slirp4netns not found");
+  }
+
   const rootDataset = opts.zfsClone ?? createEphemeral(opts.zfsParent, opts.fsName);
   const ephemeral = !opts.zfsClone;
 
-  const fsPath = zfsMountpoint(rootDataset);
+  let fsPath: string;
+  try {
+    fsPath = ensureDatasetMounted(rootDataset);
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    if (/mount failed|failed to create mountpoint|not mounted/i.test(msg)) {
+      const suggestedMountRoot = `${homedir()}/.zjail/mnt`;
+      throw new Error(
+        [
+          msg,
+          "",
+          "Mountpoint remediation:",
+          `  1) Point ${opts.zfsParent} at a user-writable mount root (as root):`,
+          `     sudo zfs set mountpoint=${suggestedMountRoot} ${opts.zfsParent}`,
+          "  2) Ensure descendants inherit from zfs_parent (do NOT inherit on zfs_parent itself):",
+          `     for ds in fs ephemeral jails; do sudo zfs inherit -r mountpoint ${opts.zfsParent}/$ds; done`,
+          "  3) Re-run your command.",
+        ].join("\n"),
+      );
+    }
+    throw error;
+  }
   if (!existsSync(fsPath)) {
     throw new Error(`mountpoint ${fsPath} does not exist`);
   }
 
-  if (!which("bwrap")) {
-    throw new Error("bwrap not found. Install bubblewrap");
-  }
-
-  if (opts.network === "jailed" && !which("slirp4netns")) {
-    throw new Error("slirp4netns not found");
+  let cwdMountDest = process.cwd();
+  if (opts.mountCwd !== false) {
+    const rel = cwdMountDest.replace(/^\/+/, "");
+    const mirroredPath = rel ? join(fsPath, rel) : fsPath;
+    if (!existsSync(mirroredPath)) {
+      cwdMountDest = "/tmp/zjail-workspace";
+      if (opts.showStatus) {
+        console.error(
+          `[zjail] cwd path ${process.cwd()} is not present in rootfs; mounting workspace at ${cwdMountDest}`,
+        );
+      }
+    }
   }
 
   const hostname = nonalnum(rootDataset.split("/").pop() ?? "zjail", "-");
@@ -223,7 +297,7 @@ export async function runJail(opts: RunOptions): Promise<number> {
     console.log("Mounts:");
   }
 
-  const { args: bwrapArgs, needsInfoFd } = buildBwrapCommand(opts, fsPath, hostname);
+  const { args: bwrapArgs, needsInfoFd } = buildBwrapCommand(opts, fsPath, hostname, cwdMountDest);
 
   if (opts.showStatus) {
     console.log("Starting...\n");

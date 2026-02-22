@@ -1,7 +1,9 @@
 import { spawnSync } from "node:child_process";
+import { constants, existsSync } from "node:fs";
+import { accessSync } from "node:fs";
 import { MissingConfigError, loadConfig } from "./config";
 import { which } from "./util";
-import { listZpools, zfsExists } from "./zfs";
+import { listZpools, zfsExists, zfsMountpoint } from "./zfs";
 
 type CheckStatus = "PASS" | "WARN" | "FAIL";
 
@@ -41,6 +43,15 @@ function checkCommand(results: CheckResult[], command: string, required: boolean
     detail: "not found in PATH",
     fix: `Install ${command}`,
   });
+}
+
+function probeTruePath(): string {
+  for (const path of ["/usr/bin/true", "/bin/true"]) {
+    if (existsSync(path)) {
+      return path;
+    }
+  }
+  return "true";
 }
 
 function printResults(results: CheckResult[]): number {
@@ -103,9 +114,49 @@ export function runDoctor(): number {
   checkCommand(results, "zfs", true);
   checkCommand(results, "zpool", true);
   checkCommand(results, "bwrap", true);
+  checkCommand(results, "debootstrap", false);
   checkCommand(results, "slirp4netns", false);
   checkCommand(results, "tmux", false);
   checkCommand(results, "nsenter", false);
+
+  if (which("bwrap")) {
+    const usernsProbe = cmdOk("bwrap", [
+      "--unshare-user",
+      "--uid",
+      "0",
+      "--gid",
+      "0",
+      "--ro-bind",
+      "/",
+      "/",
+      "--",
+      probeTruePath(),
+    ]);
+    if (usernsProbe.ok) {
+      add(results, {
+        status: "PASS",
+        name: "bwrap:userns",
+        detail: "unprivileged user namespace setup works",
+      });
+    } else {
+      add(results, {
+        status: "WARN",
+        name: "bwrap:userns",
+        detail: usernsProbe.stderr || "user namespace probe failed",
+        fix: "If AppArmor restricts unprivileged user namespaces, allow bwrap or set kernel.apparmor_restrict_unprivileged_userns=0",
+      });
+    }
+  }
+
+  const apparmorRestrict = cmdOk("sysctl", ["-n", "kernel.apparmor_restrict_unprivileged_userns"]);
+  if (apparmorRestrict.ok && apparmorRestrict.stdout === "1") {
+    add(results, {
+      status: "WARN",
+      name: "kernel:apparmor_restrict_unprivileged_userns",
+      detail: "enabled (1)",
+      fix: "This can block bwrap uid/gid mapping on Ubuntu. Consider allowlisting bwrap or setting it to 0.",
+    });
+  }
 
   const pools = listZpools();
   if (pools.length > 0) {
@@ -183,6 +234,41 @@ export function runDoctor(): number {
         name: "dataset",
         detail: `${zfsParent} exists`,
       });
+
+      try {
+        const mountpoint = zfsMountpoint(zfsParent);
+        if (!existsSync(mountpoint)) {
+          add(results, {
+            status: "WARN",
+            name: "mountpoint",
+            detail: `${zfsParent} mountpoint does not exist: ${mountpoint}`,
+            fix: `Create or set a user-writable mountpoint, e.g. sudo zfs set mountpoint=$HOME/.zjail/mnt ${zfsParent}`,
+          });
+        } else {
+          try {
+            accessSync(mountpoint, constants.W_OK | constants.X_OK);
+            add(results, {
+              status: "PASS",
+              name: "mountpoint",
+              detail: `${mountpoint} is writable by current user`,
+            });
+          } catch {
+            add(results, {
+              status: "WARN",
+              name: "mountpoint",
+              detail: `${mountpoint} is not writable by current user`,
+              fix: `Set mountpoint to a writable path, e.g. sudo zfs set mountpoint=$HOME/.zjail/mnt ${zfsParent}`,
+            });
+          }
+        }
+      } catch (error) {
+        add(results, {
+          status: "WARN",
+          name: "mountpoint",
+          detail: error instanceof Error ? error.message : String(error),
+          fix: `Check mountpoint for ${zfsParent}`,
+        });
+      }
     } else {
       add(results, {
         status: "FAIL",

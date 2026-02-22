@@ -79,6 +79,50 @@ Safer pattern:
 - Use `zfs allow` for what your platform can delegate.
 - If Linux delegation limits block required operations, use a tightly scoped `sudo` wrapper for `zfs` limited to your `zfs_parent` prefix instead of broad root access.
 
+## Ubuntu/AppArmor `bwrap` Fix
+
+If you see errors like:
+
+- `bwrap: setting up uid map: Permission denied`
+- doctor warning: `bwrap:userns`
+
+you are likely hitting AppArmor restrictions on unprivileged user namespaces.
+
+Quick test:
+
+```bash
+bwrap --unshare-user --uid 0 --gid 0 --ro-bind / / -- /usr/bin/true
+```
+
+If that fails with uid map permission errors, apply an AppArmor profile for `/usr/bin/bwrap`:
+
+```bash
+sudo tee /etc/apparmor.d/usr.bin.bwrap >/dev/null <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile /usr/bin/bwrap flags=(default_allow) {
+  userns,
+  include if exists <local/usr.bin.bwrap>
+}
+EOF
+
+sudo apparmor_parser -r /etc/apparmor.d/usr.bin.bwrap
+sudo systemctl reload apparmor
+```
+
+Re-test:
+
+```bash
+bwrap --unshare-user --uid 0 --gid 0 --ro-bind / / -- /usr/bin/true; echo "exit:$?"
+```
+
+Temporary workaround (less preferred):
+
+```bash
+sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+```
+
 ## Build an Ubuntu base dataset
 
 ```bash
@@ -105,7 +149,7 @@ zjail fs-edit --fs=default --snapshot-tag=post-upgrade -- apt update
 ## Run from source
 
 ```bash
-bun run start -- --fs=default -- bash -l
+bun run start -- --fs=default -- bash
 ```
 
 ## Build distributable binary
@@ -122,13 +166,17 @@ Output binary:
 
 ```bash
 # ephemeral jail
-zjail --fs=default -- bash -l
+zjail --fs=default -- bash
 
 # start/attach named persistent session
 zjail session work --fs=default
 
 # list sessions
 zjail ls
+
+# clean stale ephemeral datasets
+zjail gc --dry-run
+zjail gc
 
 # snapshot a session dataset
 zjail snapshot work before-upgrade

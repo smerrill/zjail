@@ -72,7 +72,7 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
   }
 
   if (opts.command.length === 0) {
-    opts.command = ["bash", "-l"];
+    opts.command = ["bash"];
   }
 
   return opts;
